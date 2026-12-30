@@ -5,6 +5,7 @@
 * :func:`read_cemaden_rain`: the monthly CSV of Cemaden (Brazil), with times in UTC, to the rain of each gauge in local
   time, leaving out the gauges that did not work in the period, with the reason;
 * :func:`area_rain`: one series for the whole area, each gauge weighted by the cells it is the nearest one to;
+* :func:`read_level` and :func:`tide_boundary`: a series of the water level, and the stretch of a side where it acts;
 * :func:`flood_case`: the :class:`~.contract.SolverCase` of a rectangle with that terrain and that rain.
 
 What is lost: a mean over a cell flattens walls, kerbs and channels narrower than the cell, and one series for the area
@@ -23,7 +24,8 @@ import numpy as np
 
 from .contract import SHALLOW_WATER, SolverCase
 
-__all__ = ["Terrain", "Gauge", "read_terrain", "read_cemaden_rain", "area_rain", "flood_case", "utm"]
+__all__ = ["Terrain", "Gauge", "read_terrain", "read_cemaden_rain", "area_rain", "read_level", "tide_boundary",
+           "flood_case", "utm"]
 
 #: The step of the rain gauges of Cemaden [s]. A record holds the rain of the step that ends at its time.
 STEP_S = 600
@@ -160,6 +162,35 @@ def area_rain(gauges: Iterable[Gauge], terrain: Terrain) -> tuple[list[list[floa
     rate = share @ np.array([g.rain_mm for g in gauges]) * 3600.0 / STEP_S
     rows = [[float(k * STEP_S), float(r)] for k, r in enumerate(rate) if k == 0 or r != rate[k - 1]]
     return rows, {g.name: float(s) for g, s in zip(gauges, share, strict=True) if s > 0}
+
+
+def read_level(path: str | Path, start: datetime, end: datetime, *, time_column: str,
+               level_column: str) -> list[list[float]]:
+    """The water level of a CSV as ``[[t, level], ...]`` from ``start`` to ``end``, which the file must cover.
+
+    The times are taken as they are and the levels too: the zone must be that of ``start`` and the vertical reference
+    that of the terrain."""
+    with open(path, encoding="utf-8-sig", newline="") as handle:
+        rows = sorted(((datetime.fromisoformat(r[time_column]) - start).total_seconds(), float(r[level_column]))
+                      for r in csv.DictReader(handle))
+    t, level = np.array(rows, float).reshape(-1, 2).T
+    duration = (end - start).total_seconds()
+    if duration <= 0 or not len(t) or t[0] > 0 or t[-1] < duration:
+        raise ValueError(f"{path} does not cover {start} to {end}")
+    times = np.r_[0.0, t[(t > 0) & (t < duration)], duration]
+    return [[float(a), float(b)] for a, b in zip(times, np.interp(times, t, level), strict=True)]
+
+
+def tide_boundary(terrain: Terrain, side: str, stage, between: tuple[float, float] | None = None) -> dict:
+    """A tide on ``side`` of the rectangle of :func:`flood_case`, on the whole of it or ``between`` two coordinates [m].
+
+    ``between`` is in the coordinates of the terrain (x on the bottom and the top, y on the left and the right) and is
+    cut at the ends of the side."""
+    condition = {"where": side, "type": "tide", "stage": stage}
+    if between is not None:
+        axis = terrain.x if side in ("bottom", "top") else terrain.y
+        condition["span"] = [float(v - axis[0]) for v in np.clip(between, axis[0], axis[-1])]
+    return condition
 
 
 def flood_case(terrain: Terrain, rain_mm_h, duration_s: float, *, manning: float, output_every_s: float = 600.0,

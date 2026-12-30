@@ -10,7 +10,9 @@ from pinneapple_simulation.external_solvers.flood_inputs import (
     area_rain,
     flood_case,
     read_cemaden_rain,
+    read_level,
     read_terrain,
+    tide_boundary,
     utm,
 )
 
@@ -104,6 +106,24 @@ def test_area_rain_weighs_by_the_nearest_cells_and_keeps_the_depth():
     rows, share = area_rain(gauges, terrain)
     assert share == {"west": 0.5, "east": 0.5}                          # the cells at x = 1 are a tie: the first wins
     assert rows == [[0.0, 18.0], [1200.0, 12.0]]                        # 3, 3 and 2 mm in 10 min
+
+
+def test_the_level_starts_and_ends_with_the_period(tmp_path):
+    path = tmp_path / "tide.csv"
+    path.write_text("local,m\n2022-05-24T23:50,1.0\n2022-05-25T00:10,2.0\n2022-05-25T02:10,0.0\n", encoding="utf-8")
+    names = {"time_column": "local", "level_column": "m"}
+    rows = read_level(path, START, END, **names)
+    np.testing.assert_allclose(rows, [[0, 1.5], [600, 2.0], [7200, 1 / 6]])
+    with pytest.raises(ValueError, match="cover"):
+        read_level(path, START, datetime(2022, 5, 25, 3), **names)
+
+
+def test_a_tide_between_two_coordinates_is_measured_from_the_end_of_the_side():
+    t = Terrain(x=np.arange(6) * 10.0 + 500, y=np.arange(5) * 10.0 + 900, elevation=np.zeros((5, 6)),
+                missing=np.zeros((5, 6), bool), cell=10.0)
+    assert tide_boundary(t, "top", 1.0, (510, 999))["span"] == [10.0, 50.0]
+    assert tide_boundary(t, "left", 1.0, (0, 920))["span"] == [0.0, 20.0]
+    assert "span" not in tide_boundary(t, "right", 1.0)
 
 
 def test_the_case_runs_in_anuga_and_closes_the_balance(tmp_path):

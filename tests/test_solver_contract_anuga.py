@@ -93,6 +93,19 @@ def test_a_side_with_two_conditions_is_refused(tmp_path):
         get_solver("anuga", workdir=tmp_path).prepare(_case(sides))
 
 
+@pytest.mark.parametrize("sides", [
+    [{"type": "wall", "span": [0, 10]}],
+    [{"type": "tide", "stage": 1.0, "span": [40, 10]}],
+    [{"type": "tide", "stage": 1.0, "span": [0, 101]}],
+    [{"type": "tide", "stage": 1.0, "span": [0, 1]}],                    # between two cells: no edge would get it
+    [{"type": "tide", "stage": 1.0, "span": [0, 50]}, {"type": "tide", "stage": 1.0, "span": [40, 90]}],
+    [{"type": "tide", "stage": 1.0, "span": [0, 50]}, {"type": "tide", "stage": 1.0}],
+    [{"type": "wall"}, {"type": "tide", "stage": 1.0, "span": [0, 50]}]])
+def test_a_span_that_makes_no_sense_is_refused(tmp_path, sides):
+    with pytest.raises(CaseUnsupported):
+        get_solver("anuga", workdir=tmp_path).prepare(_case([{"where": "top", **side} for side in sides]))
+
+
 def _result(**change):
     return {"x": np.zeros(4), "y": np.zeros(4), "elevation": np.zeros(4), "max_depth": np.zeros(4), "time": [0.0, 60.0],
             "volume": [0.0, 0.0], "depth": np.zeros((2, 4)), "rain_volume": 0.0, **change}
@@ -195,6 +208,30 @@ def test_a_rising_tide_enters_and_is_accounted_for(tmp_path):
     result = _run(tmp_path, case)
     assert result.fields["depth"].mean() == pytest.approx(1.0, abs=0.02)
     assert result.scalars["boundary_volume"] > 0 and abs(result.scalars["volume_error"]) < 1e-6
+
+
+@pytest.mark.parametrize("side", ["left", "right", "bottom", "top"])
+def test_a_tide_on_a_span_enters_only_there(tmp_path, side):
+    """A dry flat bed split by a ridge: only the half whose stretch of the side has the tide gets wet."""
+    along_x = side in ("bottom", "top")
+    x, y = np.meshgrid(np.linspace(0, 100, 21), np.linspace(0, 50, 11))
+    ridge = 5.0 * ((np.abs(x - 50) < 6) if along_x else (np.abs(y - 25) < 6))
+    size = 100.0 if along_x else 50.0
+    case = _case([{"where": side, "type": "tide", "stage": 0.5, "span": [0, 0.4 * size]}], elevation=ridge,
+                 duration_s=300.0)
+    result = _run(tmp_path, case)
+    place = result.coords["x" if along_x else "y"]
+    depth = result.fields["max_depth"]
+    assert depth[place < 0.3 * size].min() > 0.1 and depth[place > 0.7 * size].max() == 0
+    assert abs(result.scalars["volume_error"]) < 1e-6
+
+
+def test_spans_that_cover_a_side_are_the_tide_on_the_whole_side(tmp_path):
+    rising = [[0, 0.0], [300, 0.6]]
+    whole = _run(tmp_path / "a", _case([{"where": "right", "type": "tide", "stage": rising}]))
+    parts = _run(tmp_path / "b", _case([{"where": "right", "type": "tide", "stage": rising, "span": s}
+                                        for s in ([0, 20], [20, 50])]))
+    np.testing.assert_allclose(parts.fields["depth_history"], whole.fields["depth_history"], atol=1e-12)
 
 
 def test_a_run_that_is_cancelled_says_so(tmp_path):

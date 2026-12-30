@@ -15,7 +15,9 @@ The case, in SI units except the rain (mm/h, as rain gauges report it):
   ``stage`` (initial level of the water surface; dry when left out), ``rain_mm_h`` (a number, or ``[[t, mm/h], ...]``
   where each value holds until the next), ``duration_s`` and ``output_every_s``;
 * ``boundary_conditions``: ``{"where": side, "type": "wall"}`` or ``{"where": side, "type": "tide", "stage": level}``,
-  the level being a number or ``[[t, level], ...]``. A side that is not named is a wall.
+  the level being a number or ``[[t, level], ...]``. A side that is not named is a wall. A tide with
+  ``"span": [from, to]`` acts only on that stretch of the side, in metres from its left or bottom end, and the rest of
+  the side is a wall; a side may have several stretches that do not overlap.
 """
 from __future__ import annotations
 
@@ -81,18 +83,33 @@ def write_case(case, workdir: str | Path) -> Path:
             "rain_mm_h": _series(p.get("rain_mm_h", 0.0), "rain_mm_h"),
             "duration_s": _positive(p["duration_s"], "duration_s"),
             "output_every_s": _positive(p.get("output_every_s", 60.0), "output_every_s"),
-            "tide": {}}
+            "tide": {}, "tide_spans": []}
     if deck["manning"] < 0:
         raise ValueError("manning cannot be negative")
     if min(v for _, v in deck["rain_mm_h"]) < 0:
         raise ValueError("rain_mm_h cannot be negative")
-    named = set()
+    named, spans = set(), {}
     for bc in case.boundary_conditions:
         side, kind = bc.get("where"), bc.get("type")
         if side not in SIDES or kind not in ("wall", "tide"):
             raise ValueError(f"unknown boundary condition {bc!r}: sides are {SIDES}, types are 'wall' and 'tide'")
-        if side in named:
+        span = bc.get("span")
+        if side in named or (span is None and side in spans):
             raise ValueError(f"the side {side!r} has more than one boundary condition")
+        if span is not None:
+            if kind != "tide":
+                raise ValueError("only a tide takes a span: what is not named is already a wall")
+            size, cells = ("length", "nx") if side in ("bottom", "top") else ("width", "ny")
+            a, b = (_number(v, f"the span on {side}") for v in span)
+            middles = (np.arange(deck[cells]) + 0.5) * deck[size] / deck[cells]
+            if not 0 <= a < b <= deck[size] or not ((middles >= a) & (middles <= b)).any():
+                raise ValueError(f"the span [{a:g}, {b:g}] holds no cell of the side {side!r}, 0 to {deck[size]:g} m")
+            if any(a < end and start < b for start, end in spans.get(side, [])):
+                raise ValueError(f"the side {side!r} has spans that overlap")
+            spans.setdefault(side, []).append((a, b))
+            deck["tide_spans"].append({"side": side, "span": [a, b],
+                                       "stage": _series(bc["stage"], f"the tide on {side}")})
+            continue
         named.add(side)
         if kind == "tide":
             deck["tide"][side] = _series(bc["stage"], f"the tide on {side}")
@@ -140,7 +157,17 @@ def run_case(workdir: str | Path) -> None:
     terrain = np.load(workdir / TERRAIN)
     length, width = deck["length"], deck["width"]
 
-    domain = anuga.rectangular_cross_domain(deck["nx"], deck["ny"], len1=length, len2=width)
+    points, triangles, sides = anuga.rectangular_cross(deck["nx"], deck["ny"], len1=length, len2=width)
+    points = np.asarray(points, float)
+    for (triangle, edge), side in list(sides.items()):
+        # edge k is the one opposite to vertex k
+        middle = points[[triangles[triangle][(edge + 1) % 3], triangles[triangle][(edge + 2) % 3]]].mean(axis=0)
+        along = middle[0 if side in ("bottom", "top") else 1]
+        for k, tide in enumerate(deck["tide_spans"]):
+            if tide["side"] == side and tide["span"][0] <= along <= tide["span"][1]:
+                sides[triangle, edge] = f"tide {k}"
+                break
+    domain = anuga.Domain(points, triangles, sides)
     domain.set_name("flood")
     domain.set_store(False)
     ground = RegularGridInterpolator((np.linspace(0, width, terrain.shape[0]), np.linspace(0, length, terrain.shape[1])),
@@ -153,10 +180,12 @@ def run_case(workdir: str | Path) -> None:
 
     wall = anuga.Reflective_boundary(domain)
     boundaries = dict.fromkeys(SIDES, wall)
-    for side, rows in deck["tide"].items():
+    tides = {**deck["tide"], **{f"tide {k}": tide["stage"] for k, tide in enumerate(deck["tide_spans"])}}
+    for side, rows in tides.items():
         t, h = np.array(rows).T
         boundaries[side] = anuga.Time_boundary(domain, function=lambda now, t=t, h=h: [np.interp(now, t, h), 0.0, 0.0])
-    domain.set_boundary(boundaries)
+    # ANUGA refuses a side without edges: one that its spans cover
+    domain.set_boundary({tag: boundaries[tag] for tag in domain.get_boundary_tags()})
 
     rain_t, rain = np.array(deck["rain_mm_h"]).T
     rain = rain / 1000.0 / 3600.0                                       # mm/h to m/s
