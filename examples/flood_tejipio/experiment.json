@@ -1,0 +1,37 @@
+{
+ "schema": "pinneapple.experiment/1",
+ "id": "examples/flood_tejipio",
+ "title": "Flood of May 2022 in the lower Tejipi\u00f3, Recife",
+ "description": "Rain measured by Cemaden over the PE3D terrain, solved with ANUGA through `get_solver(\"anuga\")`.",
+ "domain": "general",
+ "methods": [],
+ "modules": [
+  "pinneapple_simulation.external_solvers",
+  "pinneapple_simulation.external_solvers.flood_inputs"
+ ],
+ "params": {},
+ "scripts": [
+  "run.py"
+ ],
+ "metrics": [],
+ "checks": [],
+ "files": {
+  "figures": [],
+  "videos": [],
+  "viewers": [],
+  "data": []
+ },
+ "links": {
+  "script": "examples/flood_tejipio/run.py"
+ },
+ "references": [],
+ "status": "not curated",
+ "lab": {},
+ "provenance": {
+  "source": "register",
+  "methods": "inferred from names",
+  "git": "ce74778c9"
+ },
+ "cinema": {},
+ "quality": {}
+}
