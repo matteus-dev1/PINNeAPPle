@@ -19,6 +19,7 @@ from pinneapple_simulation.external_solvers import get_solver
 from pinneapple_simulation.external_solvers.flood_inputs import (
     area_rain,
     flood_case,
+    open_passage,
     read_cemaden_rain,
     read_level,
     read_terrain,
@@ -30,6 +31,14 @@ BOUNDS = (286_480.0, 9_101_360.0, 293_440.0, 9_106_040.0)       # SIRGAS 2000 / 
 # where the sides cross water in the terrain: below 1.3 m and connected to the sea or to the estuary [m]
 WATER = [("right", None), ("bottom", (291_000.0, 293_440.0)), ("top", (289_480.0, 289_800.0)),
          ("top", (290_440.0, 292_360.0)), ("top", (293_160.0, 293_440.0))]
+# where the terrain closes water that goes on: under the road in OpenStreetMap, and open river in the satellite image.
+# The level [m] is an assumption, near that of the water beside it in the terrain; nobody measured these passages
+PASSAGES = {
+    "Jordao under Av. General Mac Artur": ([(290_406, 9_102_732), (290_465, 9_102_779), (290_540, 9_102_829),
+                                            (290_560, 9_102_853)], 0.7),
+    "canal under Via Mangue": ([(290_614, 9_102_700), (290_620, 9_102_808), (290_584, 9_102_854),
+                                (290_560, 9_102_853)], 0.7),
+    "strip across the Tejipio": ([(289_330, 9_105_690), (289_420, 9_105_800)], 0.7)}
 VALIDATION = datetime(2022, 5, 28)                              # reserved: this script does not touch it
 
 
@@ -44,6 +53,7 @@ def main() -> None:
     parser.add_argument("--manning", type=float, default=0.05, help="one roughness for the whole area")
     parser.add_argument("--tide", type=Path, help="CSV with horario_local and nivel_IBGE_m; without it, no tide")
     parser.add_argument("--tide-shift", type=float, default=0.0, help="added to the tide [m], to test the vertical datum")
+    parser.add_argument("--open-passages", action="store_true", help="open the canals that the terrain closes")
     parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
     end = args.start + timedelta(hours=args.hours)
@@ -51,6 +61,12 @@ def main() -> None:
         parser.error("28 May 2022 is reserved for validation")
 
     terrain = read_terrain([args.data / t for t in TILES], BOUNDS, args.cell)
+    closed, passages = terrain.elevation, []
+    for name, (line, level) in PASSAGES.items() if args.open_passages else ():
+        opened = open_passage(terrain, line, level)
+        passages.append({"name": name, "level_m": level, "corners_lowered": int((opened.elevation < closed).sum()
+                                                                                - (terrain.elevation < closed).sum())})
+        terrain = opened
     gauges, rejected = read_cemaden_rain(args.data / args.rain, args.start, end, central_meridian=-33)
     rain, share = area_rain(gauges, terrain)
     tide, sides = None, []
@@ -66,7 +82,7 @@ def main() -> None:
                "rain_mm": float(rate[:-1] @ np.diff(t) / 3600), "peak_mm_h": float(rate.max()),
                "tide_m": [min(v for _, v in tide), max(v for _, v in tide)] if tide else None,
                "tide_shift_m": args.tide_shift if tide else None,
-               "gauge_share": share, "gauges_left_out": rejected}
+               "passages_opened": passages, "gauge_share": share, "gauges_left_out": rejected}
     args.out.mkdir(parents=True, exist_ok=False)
     print(json.dumps(summary, indent=2, ensure_ascii=False), flush=True)
     if not args.prepare_only:
@@ -111,6 +127,7 @@ def depth_map(result, terrain, path: Path, summary: dict) -> None:
                       norm=BoundaryNorm(levels, colors.N, clip=True), interpolation="nearest")
     fig.colorbar(water, ax=ax, label="maximum depth [m]", shrink=0.7, spacing="uniform")
     what = "Rain and provisional tide" if summary["tide_m"] else "Rain only, no tide"
+    what += ", canals opened" if summary["passages_opened"] else ""
     ax.set(title=f"{what}, no drains: {summary['start_local']} to {summary['end_local']}\n"
                  f"{summary['rain_mm']:.0f} mm, cells of {summary['cell_m']:g} m; not validated (beige: sea, no data)",
            xlabel="E [km]", ylabel="N [km]", aspect="equal")

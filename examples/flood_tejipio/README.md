@@ -16,6 +16,10 @@ python examples/flood_tejipio/run.py --data <folder> --out <new folder> --tide <
 `--tide-shift` adds a constant to the tide, to see how much the vertical datum matters: that of the terrain is not
 confirmed. The ground starts dry, so the first hours are the sea filling the estuary and not the event.
 
+`--open-passages` lowers the ground where the terrain closes water that goes on: the Jordão under Avenida General Mac
+Artur, a canal under Via Mangue, and a strip across the Tejipió. OpenStreetMap and a satellite image show the water; the
+level of 0.7 m is an assumption, and each passage is at least one cell wide, more than the real one with 40 m cells.
+
 `--prepare-only` checks the terrain and the rain without solving. Without `--start` and `--hours` the period is
 24 and 25 May 2022, local time. 28 May is reserved for validation and the script refuses it.
 

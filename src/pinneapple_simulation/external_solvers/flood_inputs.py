@@ -2,6 +2,7 @@
 
 * :func:`read_terrain`: GeoTIFF tiles of one projected grid to a coarser regular grid, by the mean of the pixels in each
   cell; the cells without data are filled from the nearest one and stay marked in ``Terrain.missing``;
+* :func:`open_passage`: water under a bridge or in a culvert, which a terrain model shows as a dam;
 * :func:`read_cemaden_rain`: the monthly CSV of Cemaden (Brazil), with times in UTC, to the rain of each gauge in local
   time, leaving out the gauges that did not work in the period, with the reason;
 * :func:`area_rain`: one series for the whole area, each gauge weighted by the cells it is the nearest one to;
@@ -16,7 +17,7 @@ from __future__ import annotations
 import csv
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -24,8 +25,8 @@ import numpy as np
 
 from .contract import SHALLOW_WATER, SolverCase
 
-__all__ = ["Terrain", "Gauge", "read_terrain", "read_cemaden_rain", "area_rain", "read_level", "tide_boundary",
-           "flood_case", "utm"]
+__all__ = ["Terrain", "Gauge", "read_terrain", "open_passage", "read_cemaden_rain", "area_rain", "read_level",
+           "tide_boundary", "flood_case", "utm"]
 
 #: The step of the rain gauges of Cemaden [s]. A record holds the rain of the step that ends at its time.
 STEP_S = 600
@@ -108,6 +109,31 @@ def read_terrain(paths: Iterable[str | Path], bounds: tuple[float, float, float,
     nearest = distance_transform_edt(missing, return_distances=False, return_indices=True)
     return Terrain(x=x0 + (np.arange(nx) + 0.5) * cell, y=y0 + (np.arange(ny) + 0.5) * cell,
                    elevation=z[tuple(nearest)], missing=missing, cell=float(cell))
+
+
+def open_passage(terrain: Terrain, line: Iterable[tuple[float, float]], level: float) -> Terrain:
+    """The terrain with the ground lowered to ``level`` [m] along ``line``, a list of (x, y); lower ground stays.
+
+    All the corners of every mesh cell of :func:`flood_case` that the line crosses are lowered: with fewer, the ground
+    between them keeps a sill and the water does not pass. So the passage is at least one cell wide, which can be wider
+    than the real one, and it has no roof: it never runs full like a culvert."""
+    points = np.array(list(line), float)
+    if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2 or not np.isfinite([*points.flat, level]).all():
+        raise ValueError("a passage takes two or more points (x, y) and a level, all finite")
+    column, row = (points[:, 0] - terrain.x[0]) / terrain.cell, (points[:, 1] - terrain.y[0]) / terrain.cell
+    ny, nx = terrain.elevation.shape
+    if min(column.min(), row.min()) < 0 or column.max() > nx - 1 or row.max() > ny - 1:
+        raise ValueError("the passage leaves the terrain")
+    low = np.zeros((ny, nx), bool)
+    for k in range(len(points) - 1):
+        steps = 20 * math.ceil(max(abs(column[k + 1] - column[k]), abs(row[k + 1] - row[k]))) + 1
+        i = np.minimum(np.linspace(column[k], column[k + 1], steps).astype(int), nx - 2)
+        j = np.minimum(np.linspace(row[k], row[k + 1], steps).astype(int), ny - 2)
+        # a step across a corner would leave two cells that touch at a point: the cell between them is lowered too
+        i, j = np.r_[i, i[1:]], np.r_[j, j[:-1]]
+        for a, b in ((0, 0), (0, 1), (1, 0), (1, 1)):
+            low[j + a, i + b] = True
+    return replace(terrain, elevation=np.where(low, np.minimum(terrain.elevation, level), terrain.elevation))
 
 
 def read_cemaden_rain(path: str | Path, start: datetime, end: datetime, *, central_meridian: float,

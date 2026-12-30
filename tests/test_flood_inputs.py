@@ -9,6 +9,7 @@ from pinneapple_simulation.external_solvers.flood_inputs import (
     Terrain,
     area_rain,
     flood_case,
+    open_passage,
     read_cemaden_rain,
     read_level,
     read_terrain,
@@ -124,6 +125,49 @@ def test_a_tide_between_two_coordinates_is_measured_from_the_end_of_the_side():
     assert tide_boundary(t, "top", 1.0, (510, 999))["span"] == [10.0, 50.0]
     assert tide_boundary(t, "left", 1.0, (0, 920))["span"] == [0.0, 20.0]
     assert "span" not in tide_boundary(t, "right", 1.0)
+
+
+def _dam():
+    """Two basins at 0 m and a dam of 3 m between them, 8 x 7 cells of 10 m."""
+    x, y = np.arange(9) * 10.0 + 500, np.arange(8) * 10.0 + 900
+    z = np.zeros((8, 9))
+    z[:, 3:6] = 3.0
+    return Terrain(x=x, y=y, elevation=z, missing=np.zeros(z.shape, bool), cell=10.0)
+
+
+def test_a_passage_lowers_only_the_corners_of_the_cells_it_crosses():
+    dam = _dam()
+    opened = open_passage(dam, [(515, 935), (565, 935)], 0.5)
+    expected = dam.elevation.copy()
+    expected[3:5, 3:6] = 0.5                                             # and the basins, below 0.5 m, stay at 0 m
+    np.testing.assert_array_equal(opened.elevation, expected)
+    assert dam.elevation[3, 4] == 3.0                                    # the terrain that came in is not changed
+
+
+@pytest.mark.parametrize("line, level", [([(515, 935)], 0.5), ([(515, 935), (700, 935)], 0.5),
+                                         ([(490, 935), (565, 935)], 0.5), ([(515, 935), (565, 935)], float("nan"))])
+def test_a_passage_that_makes_no_sense_is_refused(line, level):
+    with pytest.raises(ValueError):
+        open_passage(_dam(), line, level)
+
+
+@pytest.mark.parametrize("line", [None, [(515, 935), (565, 935)], [(515, 915), (565, 965)], [(515, 965), (565, 915)]],
+                         ids=["closed", "straight", "diagonal", "other diagonal"])
+def test_water_crosses_a_dam_only_through_the_passage(tmp_path, line):
+    pytest.importorskip("anuga")
+    from pinneapple_simulation.external_solvers import SolverState, get_solver
+
+    terrain = _dam() if line is None else open_passage(_dam(), line, 0.0)
+    solver = get_solver("anuga", workdir=tmp_path)
+    solver.prepare(flood_case(terrain, 0.0, 600.0, manning=0.03, boundary_conditions=[tide_boundary(terrain, "left", 1.0)]))
+    solver.run()
+    assert solver.wait(timeout=300).state is SolverState.CONVERGED
+    result = solver.results()
+    beyond = result.fields["depth_history"][result.coords["x"] > 61, -1]
+    if line is None:
+        assert beyond.max() == 0
+    else:
+        np.testing.assert_allclose(beyond, 1.0, atol=0.02)               # the level of the tide on the other side
 
 
 def test_the_case_runs_in_anuga_and_closes_the_balance(tmp_path):
